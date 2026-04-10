@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <!-- Basic page setup -->
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Resume Analyzer</title>
+
+    <!-- Link to the CSS file inside the static folder -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <!-- Main title and intro text -->
+        <h1>Resume Analyzer</h1>
+        <p class="subtitle">
+            Upload a resume or paste resume text, then compare it against a job description.
+        </p>
+
+        <!-- Form for resume upload / paste + job description -->
+        <!-- enctype is required for file upload -->
+        <form method="POST" enctype="multipart/form-data">
+
+            <!-- Resume file upload -->
+            <label for="resume_file">Upload Resume (.txt or .pdf)</label>
+            <input type="file" name="resume_file" id="resume_file" accept=".txt,.pdf">
+
+            <!-- Resume text area -->
+            <label for="resume_text">Or Paste Resume Text</label>
+            <textarea
+                name="resume_text"
+                id="resume_text"
+                rows="12"
+                placeholder="Paste your resume text here..."
+            ></textarea>
+
+            <!-- Job description text area -->
+            <label for="job_text">Job Description</label>
+            <textarea
+                name="job_text"
+                id="job_text"
+                rows="12"
+                placeholder="Paste the job description here..."
+                required
+            ></textarea>
+
+            <!-- Submit button -->
+            <button type="submit">Analyze</button>
+        </form>
+
+        <!-- Results section only appears after analysis -->
+        {% if results %}
+        <div class="results">
+            <h2>ATS Compatibility Score: {{ results.score }}%</h2>
+
+            <div class="result-section">
+                <h3>Matched Skills</h3>
+                {% if results.matched %}
+                <ul>
+                    {% for item in results.matched %}
+                        <li>{{ item }}</li>
+                    {% endfor %}
+                </ul>
+                {% else %}
+                <p>No matched skills found.</p>
+                {% endif %}
+            </div>
+
+            <div class="result-section">
+                <h3>Missing Skills</h3>
+                {% if results.missing %}
+                <ul>
+                    {% for item in results.missing %}
+                        <li>{{ item }}</li>
+                    {% endfor %}
+                </ul>
+                {% else %}
+                <p>No major missing skills detected from the tracked keyword list.</p>
+                {% endif %}
+            </div>
+
+            <div class="result-section">
+                <h3>Weak Words Found</h3>
+                {% if results.weak_words %}
+                <ul>
+                    {% for item in results.weak_words %}
+                        <li>{{ item }}</li>
+                    {% endfor %}
+                </ul>
+                {% else %}
+                <p>No weak action words found from the tracked list.</p>
+                {% endif %}
+            </div>
+
+            <div class="result-section">
+                <h3>Suggestions</h3>
+                {% if results.suggestions %}
+                <ul>
+                    {% for item in results.suggestions %}
+                        <li>{{ item }}</li>
+                    {% endfor %}
+                </ul>
+                {% else %}
+                <p>No suggestions available.</p>
+                {% endif %}
+            </div>
+
+            <div class="result-section">
+                <h3>Smart Feedback</h3>
+                <p class="feedback-text">{{ results.ai_feedback }}</p>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+</body>
+</html>

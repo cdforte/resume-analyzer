@@ -3,8 +3,7 @@ import re
 from typing import Any
 from PyPDF2 import PdfReader
 
-# A built-in set of common skills/keywords that the analyzer looks for
-# when comparing a resume to a job description.
+# Skills/keywords the analyzer can detect in the job description and resume.
 COMMON_SKILLS = {
     "python", "java", "javascript", "html", "css", "sql", "excel",
     "git", "github", "powershell", "linux", "windows", "flask",
@@ -14,41 +13,48 @@ COMMON_SKILLS = {
     "active directory", "office 365", "help desk", "technical support"
 }
 
-# Weak verbs that often make resume bullet points sound less impressive.
+# Weak verbs that often make resume bullets sound generic.
 WEAK_WORDS = {
     "helped", "worked", "did", "made", "responsible", "assisted"
+}
+
+# Common resume section labels.
+REQUIRED_SECTIONS = [
+    "education",
+    "experience",
+    "skills",
+    "projects",
+    "certifications"
+]
+
+# Better replacements for weak opening verbs.
+VERB_REPLACEMENTS = {
+    "helped": "Supported",
+    "worked": "Contributed to",
+    "did": "Executed",
+    "made": "Developed",
+    "responsible": "Led",
+    "assisted": "Supported"
+}
+
+# Words that often appear at the start of stronger bullets.
+STRONG_STARTERS = {
+    "developed", "built", "created", "implemented", "designed",
+    "resolved", "troubleshot", "managed", "configured", "led",
+    "organized", "improved", "supported", "maintained", "deployed"
 }
 
 
 def clean_text(text: str) -> str:
     """
     Normalize text for easier matching.
-
-    This function:
-    - converts text to lowercase
-    - removes punctuation/special characters
-    - keeps only letters, numbers, and spaces
-
-    Args:
-        text: Raw input text.
-
-    Returns:
-        Cleaned lowercase text.
     """
     return re.sub(r"[^a-zA-Z0-9\s]", "", text.lower())
 
 
 def extract_keywords(job_text: str) -> set[str]:
     """
-    Extract known skill keywords from the job description.
-
-    This checks whether any items from COMMON_SKILLS appear in the job text.
-
-    Args:
-        job_text: Job description text.
-
-    Returns:
-        A set of matching keywords found in the job description.
+    Extract tracked keywords from the job description.
     """
     cleaned = clean_text(job_text)
     found = set()
@@ -62,19 +68,13 @@ def extract_keywords(job_text: str) -> set[str]:
 
 def find_weak_words(resume_text: str) -> set[str]:
     """
-    Find weak action words used anywhere in the resume text.
-
-    Args:
-        resume_text: Resume text.
-
-    Returns:
-        A set of weak words found in the resume.
+    Find weak action words anywhere in the resume.
     """
     cleaned = clean_text(resume_text)
     found = set()
 
     for word in WEAK_WORDS:
-        if word in cleaned:
+        if re.search(rf"\b{re.escape(word)}\b", cleaned):
             found.add(word)
 
     return found
@@ -82,22 +82,7 @@ def find_weak_words(resume_text: str) -> set[str]:
 
 def extract_text_from_file(uploaded_file: Any) -> str:
     """
-    Extract text from an uploaded .txt or .pdf file.
-
-    Supported file types:
-    - .txt
-    - .pdf
-
-    Notes:
-    - Text-based PDFs usually work fine.
-    - Scanned PDFs may extract poorly because they are image-based.
-
-    Args:
-        uploaded_file: A file object from Flask request.files.
-
-    Returns:
-        Extracted text as a string.
-        Returns an empty string if the file type is unsupported or extraction fails.
+    Extract text from .txt or .pdf resume uploads.
     """
     if not uploaded_file or not uploaded_file.filename:
         return ""
@@ -126,43 +111,115 @@ def extract_text_from_file(uploaded_file: Any) -> str:
     return ""
 
 
+def looks_like_contact_line(line: str) -> bool:
+    """
+    Return True if a line looks like contact info rather than a resume bullet.
+    """
+    line_lower = line.lower()
+
+    has_email = "@" in line_lower
+    has_linkedin = "linkedin" in line_lower
+    has_phone = bool(re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", line))
+    has_url = "http" in line_lower or "www." in line_lower
+
+    return has_email or has_linkedin or has_phone or has_url
+
+
+def looks_like_section_header(line: str) -> bool:
+    """
+    Return True if a line is probably a section heading.
+    """
+    cleaned = clean_text(line).strip()
+    return cleaned in REQUIRED_SECTIONS or cleaned in {
+        "summary", "objective", "awards", "activities", "leadership"
+    }
+
+
+def looks_like_education_or_cert_line(line: str) -> bool:
+    """
+    Return True if a line looks like education/certification metadata
+    rather than an accomplishment bullet.
+    """
+    line_lower = line.lower()
+
+    education_markers = {
+        "high school", "gpa", "graduation", "university", "college", "school"
+    }
+    cert_markers = {
+        "certification", "certified", "certiport", "cpr", "food safety"
+    }
+
+    if any(marker in line_lower for marker in education_markers):
+        return True
+
+    if any(marker in line_lower for marker in cert_markers):
+        return True
+
+    return False
+
+
+def is_action_bullet(line: str) -> bool:
+    """
+    Determine whether a line looks like a real accomplishment/action bullet.
+
+    We want to avoid treating contact info, headers, and metadata
+    as bullets that need rewriting.
+    """
+    stripped = line.strip()
+    if not stripped:
+        return False
+
+    # Remove common bullet symbols for analysis
+    normalized = stripped.lstrip("-*•▪ ").strip()
+    if not normalized:
+        return False
+
+    if looks_like_contact_line(normalized):
+        return False
+
+    if looks_like_section_header(normalized):
+        return False
+
+    if looks_like_education_or_cert_line(normalized):
+        return False
+
+    words = normalized.split()
+    if len(words) < 5:
+        return False
+
+    first_word = re.sub(r"[^a-zA-Z]", "", words[0].lower())
+
+    # Strong or weak action starters usually indicate a real bullet
+    if first_word in WEAK_WORDS or first_word in STRONG_STARTERS:
+        return True
+
+    # Also allow lines that start with a past-tense action verb
+    if first_word.endswith("ed") and len(first_word) > 3:
+        return True
+
+    return False
+
+
 def extract_bullets(resume_text: str) -> list[str]:
     """
-    Extract likely bullet points from a resume.
+    Extract likely accomplishment-style bullet points from a resume.
 
-    This function splits the resume into lines and keeps lines that:
-    - start with common bullet markers like '-', '*', or '•'
-    - OR look like short resume-style lines
-
-    Args:
-        resume_text: Resume text.
-
-    Returns:
-        A list of likely bullet points or bullet-like lines.
+    This version is intentionally stricter so it does not grab:
+    - contact lines
+    - section headers
+    - education/certification metadata
+    - random short fragments
     """
-    lines = resume_text.split("\n")
     bullets = []
 
-    for line in lines:
-        line = line.strip()
-
+    for raw_line in resume_text.split("\n"):
+        line = raw_line.strip()
         if not line:
             continue
 
-        # Common bullet formats
-        if line.startswith(("-", "*", "•")):
-            bullets.append(line.lstrip("-*• ").strip())
-            continue
-
-        # Include shorter resume-style lines, but avoid obvious section headers
-        word_count = len(line.split())
-        lower_line = line.lower()
-
-        if (
-            3 <= word_count <= 20
-            and lower_line not in {"education", "experience", "skills", "projects", "certifications"}
-        ):
-            bullets.append(line)
+        if is_action_bullet(line):
+            cleaned_line = line.lstrip("-*•▪ ").strip()
+            bullets.append(cleaned_line)
 
     return bullets
 
@@ -171,91 +228,146 @@ def rewrite_bullet(bullet: str) -> str:
     """
     Rewrite a bullet point with stronger wording.
 
-    This only performs a simple first-word replacement if the bullet starts
-    with a weak action verb.
-
-    Args:
-        bullet: Original bullet point text.
-
-    Returns:
-        A lightly improved version of the bullet point.
+    This only changes bullets when there is a meaningful improvement to make.
+    If no useful rewrite is possible, it returns the original bullet unchanged.
     """
-    replacements = {
-        "helped": "Assisted in resolving",
-        "worked": "Contributed to",
-        "did": "Executed",
-        "made": "Developed",
-        "assisted": "Supported and resolved",
-        "responsible": "Led"
-    }
+    text = bullet.strip()
+    if not text:
+        return bullet
 
-    words = bullet.split()
-
+    words = text.split()
     if not words:
         return bullet
 
     first_word_clean = re.sub(r"[^a-zA-Z]", "", words[0].lower())
 
-    if first_word_clean in replacements:
-        words[0] = replacements[first_word_clean]
+    rewritten = text
 
-    return " ".join(words)
+    # Replace weak starting verbs
+    if first_word_clean in VERB_REPLACEMENTS:
+        replacement = VERB_REPLACEMENTS[first_word_clean]
+        words[0] = replacement
+        rewritten = " ".join(words)
+
+    # If the bullet still looks too vague and has no metrics,
+    # add a soft improvement phrase only when we can improve it.
+    if rewritten == text and not re.search(r"\d", rewritten):
+        if "customer" in rewritten.lower() and "issue" in rewritten.lower():
+            rewritten = rewritten + " while improving response quality and user support."
+        elif "support" in rewritten.lower():
+            rewritten = rewritten + " while maintaining efficient day-to-day support operations."
+        elif "program" in rewritten.lower() or "python" in rewritten.lower():
+            rewritten = rewritten + " to strengthen technical problem-solving and development skills."
+
+    return rewritten
+
+
+def detect_sections(resume_text: str) -> dict[str, bool]:
+    """
+    Detect whether major resume sections appear in the text.
+    """
+    resume_lower = resume_text.lower()
+    section_status = {}
+
+    for section in REQUIRED_SECTIONS:
+        section_status[section] = section in resume_lower
+
+    return section_status
+
+
+def analyze_bullet_quality(bullets: list[str]) -> tuple[int, list[dict[str, Any]]]:
+    """
+    Analyze bullet quality and return:
+    - a bullet strength score from 0 to 100
+    - a list of bullet issues
+
+    This version only analyzes actual accomplishment bullets.
+    """
+    if not bullets:
+        return 50, [
+            {
+                "original": "No accomplishment-style bullet points were clearly detected.",
+                "issues": ["No strong action bullets found to analyze"],
+                "improved": "Add bullet points that begin with strong action verbs and describe tools used, tasks completed, and results."
+            }
+        ]
+
+    bullet_issues = []
+    strong_count = 0
+
+    tool_words = {
+        "python", "sql", "excel", "github", "flask", "powershell",
+        "linux", "windows", "aws", "azure", "java", "javascript",
+        "html", "css", "api", "react", "docker"
+    }
+
+    for bullet in bullets:
+        issues = []
+        bullet_lower = bullet.lower()
+        words = bullet.split()
+        first_word = re.sub(r"[^a-zA-Z]", "", words[0].lower()) if words else ""
+
+        if first_word in WEAK_WORDS:
+            issues.append("Starts with a weak action verb")
+
+        if not re.search(r"\d", bullet):
+            issues.append("No measurable result or number")
+
+        if len(words) < 8:
+            issues.append("Too short / vague")
+
+        if not any(tool in bullet_lower for tool in tool_words):
+            issues.append("Does not mention tools or technologies")
+
+        improved = rewrite_bullet(bullet)
+
+        if not issues:
+            strong_count += 1
+        else:
+            bullet_data = {
+                "original": bullet,
+                "issues": issues,
+                "improved": improved
+            }
+
+            # If rewrite did not actually change the line, say so less awkwardly in UI
+            if improved == bullet:
+                bullet_data["improved"] = "Try adding a stronger action verb, specific tools used, and a measurable result."
+
+            bullet_issues.append(bullet_data)
+
+    score = round((strong_count / len(bullets)) * 100)
+    return score, bullet_issues
 
 
 def generate_smart_feedback(
     resume_text: str,
-    job_text: str,
     matched: list[str],
     missing: list[str],
-    weak_words: list[str]
+    weak_words: list[str],
+    section_status: dict[str, bool],
+    bullet_issues: list[dict[str, Any]]
 ) -> str:
     """
-    Generate smart, personalized feedback without using an external AI API.
-
-    This feedback is based on:
-    - keyword overlap
-    - missing skills
-    - weak verbs
-    - missing sections
-    - measurable achievements
-    - actual bullet points from the user's resume
-
-    Args:
-        resume_text: Resume text.
-        job_text: Job description text.
-        matched: Skills found in both resume and job description.
-        missing: Skills found in the job description but missing in the resume.
-        weak_words: Weak words found in the resume.
-
-    Returns:
-        A multi-line feedback string.
+    Generate readable feedback based on the analysis results.
     """
     feedback_lines = []
 
-    # Overall evaluation
     if len(matched) >= max(1, len(missing)):
         feedback_lines.append(
-            "Overall evaluation: Your resume shows a decent match to the job description, "
-            "but there are still areas you could strengthen."
+            "Overall evaluation: Your resume has a decent match to the job description, but there are still areas you could target more directly."
         )
     else:
         feedback_lines.append(
-            "Overall evaluation: Your resume currently misses several important terms from the job description "
-            "and could be better targeted to the role."
+            "Overall evaluation: Your resume misses several tracked terms from the job description and could be tailored more closely to the role."
         )
 
-    # Missing keyword feedback
     if missing:
         feedback_lines.append(
             "Missing keywords/skills: Consider naturally adding these if you truly have them: "
             + ", ".join(missing[:8]) + "."
         )
-    else:
-        feedback_lines.append(
-            "Missing keywords/skills: Your resume appears to cover most of the key skills found in the job description."
-        )
 
-    # Weak word feedback
     if weak_words:
         feedback_lines.append(
             "Action verb improvement: Replace weaker words like "
@@ -263,80 +375,43 @@ def generate_smart_feedback(
             + " with stronger verbs such as 'developed,' 'implemented,' 'optimized,' 'led,' or 'resolved.'"
         )
 
-    # Section checks
-    resume_lower = resume_text.lower()
-
-    if "skills" not in resume_lower:
+    missing_sections = [name.title() for name, found in section_status.items() if not found]
+    if missing_sections:
         feedback_lines.append(
-            "Section improvement: Add a dedicated Skills section so recruiters can quickly see your technical strengths."
+            "Section improvement: Consider adding or clearly labeling these sections: "
+            + ", ".join(missing_sections) + "."
         )
 
-    if "project" not in resume_lower and "projects" not in resume_lower:
-        feedback_lines.append(
-            "Section improvement: Add a Projects section to show hands-on experience, especially for technical roles."
-        )
-
-    if "experience" not in resume_lower:
-        feedback_lines.append(
-            "Section improvement: Make sure your experience section is clearly labeled and easy to scan."
-        )
-
-    # Measurable impact check
     if not re.search(r"\d", resume_text):
         feedback_lines.append(
-            "Impact improvement: Add numbers and measurable results where possible, such as percentages, time saved, tickets handled, or systems supported."
+            "Impact improvement: Add numbers and measurable results where possible, such as percentages, time saved, users supported, or systems maintained."
         )
     else:
         feedback_lines.append(
             "Impact improvement: You already include some measurable details. Keep emphasizing results and impact."
         )
 
-    # Personalized bullet rewrites based on actual resume content
-    bullets = extract_bullets(resume_text)
-    rewritten_examples = []
+    real_rewrites = [
+        item for item in bullet_issues
+        if item["improved"] != "Try adding a stronger action verb, specific tools used, and a measurable result."
+    ]
 
-    for bullet in bullets:
-        first_word = bullet.split()[0].lower() if bullet.split() else ""
-        first_word = re.sub(r"[^a-zA-Z]", "", first_word)
+    if bullet_issues:
+        feedback_lines.append(
+            "Bullet quality: Some bullet points are vague or missing measurable detail. Strengthen them with action, tools, and results."
+        )
 
-        if first_word in weak_words:
-            improved = rewrite_bullet(bullet)
-            if improved != bullet:
-                rewritten_examples.append((bullet, improved))
-
-    if rewritten_examples:
-        feedback_lines.append("Improved bullet point examples based on your actual resume:")
-
-        for original, improved in rewritten_examples[:2]:
-            feedback_lines.append(f"Original: {original}\nImproved: {improved}")
+    for item in real_rewrites[:2]:
+        feedback_lines.append(
+            f"Example rewrite:\nOriginal: {item['original']}\nImproved: {item['improved']}"
+        )
 
     return "\n\n".join(feedback_lines)
 
 
 def analyze_resume(resume_text: str, job_text: str) -> dict[str, Any]:
     """
-    Analyze a resume against a job description.
-
-    This function:
-    - extracts job keywords
-    - checks which keywords appear in the resume
-    - calculates a simple match score
-    - finds weak words
-    - creates rule-based suggestions
-    - creates personalized smart feedback
-
-    Args:
-        resume_text: Resume text.
-        job_text: Job description text.
-
-    Returns:
-        A dictionary containing:
-        - score
-        - matched
-        - missing
-        - weak_words
-        - suggestions
-        - ai_feedback
+    Analyze a resume against a job description and return V2 results.
     """
     resume_clean = clean_text(resume_text)
     job_keywords = extract_keywords(job_text)
@@ -350,52 +425,53 @@ def analyze_resume(resume_text: str, job_text: str) -> dict[str, Any]:
         else:
             missing.add(keyword)
 
-    score = 0
-    if len(job_keywords) > 0:
-        score = round((len(matched) / len(job_keywords)) * 100)
+    keyword_score = 0
+    if job_keywords:
+        keyword_score = round((len(matched) / len(job_keywords)) * 100)
+
+    section_status = detect_sections(resume_text)
+    found_sections = sum(section_status.values())
+    section_score = round((found_sections / len(REQUIRED_SECTIONS)) * 100)
+
+    bullets = extract_bullets(resume_text)
+    bullet_score, bullet_issues = analyze_bullet_quality(bullets)
+
+    overall_score = round(
+        (keyword_score * 0.5) +
+        (section_score * 0.2) +
+        (bullet_score * 0.3)
+    )
 
     weak_words = find_weak_words(resume_text)
 
     suggestions = []
 
-    if score < 40:
-        suggestions.append(
-            "Your resume matches only a small portion of the job description. Add more relevant skills and experiences."
-        )
-    elif score < 70:
-        suggestions.append(
-            "Your resume has a moderate match. Try adding more keywords from the job description naturally."
-        )
+    if overall_score < 40:
+        suggestions.append("Your resume needs stronger alignment with the job description and clearer accomplishment-driven bullet points.")
+    elif overall_score < 70:
+        suggestions.append("Your resume has a moderate fit. Improve keywords, sections, and bullet detail to raise your score.")
     else:
-        suggestions.append(
-            "Your resume is a strong match for this job description."
-        )
+        suggestions.append("Your resume is in a strong position overall. Focus on polishing weaker bullets and filling any remaining gaps.")
 
     if missing:
         suggestions.append(
-            "Consider adding these missing skills if you truly have them: "
-            + ", ".join(sorted(missing))
+            "Consider adding these missing skills if you truly have them: " + ", ".join(sorted(missing))
         )
 
     if weak_words:
         suggestions.append(
-            "Replace weak words with stronger action verbs: "
-            + ", ".join(sorted(weak_words))
+            "Replace weak words with stronger action verbs: " + ", ".join(sorted(weak_words))
         )
 
-    if "projects" not in resume_clean and "project" not in resume_clean:
+    missing_sections = [name.title() for name, found in section_status.items() if not found]
+    if missing_sections:
         suggestions.append(
-            "Consider adding a Projects section, especially for technical roles."
+            "Add or clearly label these sections: " + ", ".join(missing_sections)
         )
 
-    if "skills" not in resume_clean:
+    if bullet_issues:
         suggestions.append(
-            "Consider adding a Skills section for quick keyword visibility."
-        )
-
-    if not re.search(r"\d", resume_text):
-        suggestions.append(
-            "Add measurable results using numbers, percentages, or time savings to make your achievements stronger."
+            "Improve weak bullet points by adding action, tools, and measurable results."
         )
 
     matched_list = sorted(matched)
@@ -404,17 +480,23 @@ def analyze_resume(resume_text: str, job_text: str) -> dict[str, Any]:
 
     ai_feedback = generate_smart_feedback(
         resume_text=resume_text,
-        job_text=job_text,
         matched=matched_list,
         missing=missing_list,
-        weak_words=weak_words_list
+        weak_words=weak_words_list,
+        section_status=section_status,
+        bullet_issues=bullet_issues
     )
 
     return {
-        "score": score,
+        "score": overall_score,
+        "keyword_score": keyword_score,
+        "section_score": section_score,
+        "bullet_score": bullet_score,
         "matched": matched_list,
         "missing": missing_list,
         "weak_words": weak_words_list,
         "suggestions": suggestions,
-        "ai_feedback": ai_feedback
+        "ai_feedback": ai_feedback,
+        "sections": section_status,
+        "bullet_issues": bullet_issues[:5]
     }
